@@ -1,0 +1,354 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Web Speech Voice Consistency PoC</title>
+  <style>
+    :root { --bg: #0f172a; --card: #1e293b; --ink: #f8fafc; --muted: #94a3b8; --line: #334155; }
+    * { box-sizing: border-box; }
+    body { margin: 0; padding: 24px; font: 14px/1.55 ui-sans-serif, system-ui, -apple-system, sans-serif; background: var(--bg); color: var(--ink); }
+    main { max-width: 980px; margin: 0 auto; }
+    h1 { font-size: 22px; margin: 0 0 6px; }
+    p.sub { color: var(--muted); margin: 0 0 18px; }
+    .card { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 16px 18px; margin-bottom: 14px; }
+    table { width: 100%; border-collapse: collapse; margin-top: 8px; }
+    th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--line); vertical-align: top; }
+    th { color: var(--muted); font-weight: 600; font-size: 12px; text-transform: uppercase; }
+    code { background: #0b1220; padding: 2px 5px; border-radius: 4px; font-size: 12.5px; word-break: break-all; }
+    .pill { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 12px; font-weight: 600; white-space: nowrap; }
+    .hit { background: rgba(245, 158, 11, 0.22); color: #fcd34d; }
+    .clean { background: rgba(34, 197, 94, 0.18); color: #86efac; }
+    .info { background: rgba(56, 189, 248, 0.18); color: #7dd3fc; }
+    pre { background: #0b1220; border: 1px solid var(--line); border-radius: 8px; padding: 12px; overflow: auto; font-size: 12px; max-height: 320px; }
+    button { background: #334155; color: var(--ink); border: 1px solid #475569; border-radius: 6px; padding: 7px 13px; cursor: pointer; font-size: 13px; margin-left: 8px; }
+    button:hover { background: #475569; }
+    button.primary { background: #2563eb; border-color: #3b82f6; margin-left: 0; }
+    button.primary:hover { background: #1d4ed8; }
+    .row { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; }
+  </style>
+</head>
+<body>
+<main>
+  <h1>Web Speech Voice Consistency PoC</h1>
+  <p class="sub">Single-file, read-only W3C <code>window.speechSynthesis</code> probe testing desktop Chrome's 19 built-in Google remote voices, upstream Chromium <code>U+00A0</code> NBSP code-point parity, WebIDL brand checks, cross-realm <code>&lt;iframe&gt;</code> consistency, OS/engine URI provenance, and click-triggered silent synthesis.</p>
+
+  <div class="card">
+    <div id="verdict" style="font-weight:600;font-size:15px;">Collecting voices and waiting for voiceschanged…</div>
+  </div>
+
+  <div class="card">
+    <strong>Passive Consistency Layers (Zero User Interaction)</strong>
+    <table>
+      <thead><tr><th>Layer / Check</th><th>Status</th><th>Observed Evidence</th></tr></thead>
+      <tbody id="layersTbody"></tbody>
+    </table>
+  </div>
+
+  <div class="card">
+    <strong>Google Remote Voice Code-Point &amp; Provenance Inspector</strong>
+    <p class="sub" style="margin:4px 0 8px;">In upstream Chromium's public <code>network_speech_synthesis/manifest.json</code> (MV2 &amp; MV3), <code>zh-CN</code> and <code>zh-HK</code> use <code>U+00A0</code> (NBSP) at index 6, while <code>zh-TW</code> uses <code>U+0020</code>.</p>
+    <table>
+      <thead><tr><th>Target Voice</th><th><code>lang</code></th><th><code>charCodeAt(6)</code></th><th><code>localService</code></th><th><code>voiceURI === name</code></th><th>Expected (Chrome)</th></tr></thead>
+      <tbody id="codepointTbody"></tbody>
+    </table>
+  </div>
+
+  <div class="card">
+    <div class="row">
+      <div>
+        <strong>Layer 5: Active Silent <code>speechSynthesis.speak()</code> Challenge</strong>
+        <p class="sub" style="margin:4px 0 0;">Requires a click (sticky user activation). Speaks <code>"a"</code> at <code>volume = 0</code> using <code>Google US English</code> to verify an active backend TTS engine.</p>
+      </div>
+      <button id="speakBtn" class="primary" type="button">Run Silent Speak Challenge</button>
+    </div>
+    <pre id="speakOut" style="margin-top:10px;max-height:140px;">Click the button above to run the silent synthesis check.</pre>
+  </div>
+
+  <div class="card">
+    <div class="row">
+      <strong>Raw JSON Output</strong>
+      <div>
+        <button id="rescanBtn" type="button">Re-scan</button>
+        <button id="copyBtn" type="button">Copy JSON</button>
+      </div>
+    </div>
+    <pre id="raw">{}</pre>
+  </div>
+</main>
+
+<script>
+const vcWaves = [];
+const tStart = performance.now();
+const hasSS = typeof window.speechSynthesis !== 'undefined' && typeof window.speechSynthesis.getVoices === 'function';
+
+if (hasSS) {
+  try {
+    window.speechSynthesis.addEventListener('voiceschanged', () => {
+      const cur = window.speechSynthesis.getVoices();
+      vcWaves.push({
+        ms: Math.round(performance.now() - tStart),
+        total: cur.length,
+        local: cur.filter(v => v.localService).length,
+        remote: cur.filter(v => !v.localService).length,
+      });
+    });
+  } catch (_) {}
+}
+
+const snapAtZero = hasSS ? window.speechSynthesis.getVoices().length : -1;
+
+function hexAt(str, idx) {
+  if (!str || str.length <= idx) return 'N/A';
+  return 'U+' + str.charCodeAt(idx).toString(16).toUpperCase().padStart(4, '0');
+}
+
+function esc(s) {
+  return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+}
+
+async function runAudit() {
+  if (hasSS) {
+    window.speechSynthesis.getVoices();
+    await new Promise(r => setTimeout(r, 900));
+  }
+
+  const vs = hasSS ? Array.from(window.speechSynthesis.getVoices()) : [];
+  const ua = navigator.userAgent || '';
+  const isMobile = /Android|iPhone|iPad|iPod/i.test(ua);
+  const brands = (navigator.userAgentData && Array.isArray(navigator.userAgentData.brands))
+    ? navigator.userAgentData.brands.map(b => b.brand)
+    : [];
+  const claimsGoogleChrome = brands.includes('Google Chrome');
+  const claimsBrave = brands.includes('Brave');
+  const claimsEdge = brands.includes('Microsoft Edge') || /\bEdg\//.test(ua);
+
+  const localVoices = vs.filter(v => v.localService === true);
+  const remoteVoices = vs.filter(v => v.localService === false);
+  const googleVoices = remoteVoices.filter(v => /^Google[\s\u00a0]/i.test(v.name));
+
+  // Layer 2: Upstream Chromium NBSP code-point parity (zh-CN & zh-HK = U+00A0; zh-TW = U+0020)
+  const zhCN = googleVoices.find(v => v.lang === 'zh-CN');
+  const zhHK = googleVoices.find(v => v.lang === 'zh-HK');
+  const zhTW = googleVoices.find(v => v.lang === 'zh-TW');
+  const enUS = googleVoices.find(v => v.name === 'Google US English');
+
+  const zhCnHex = hexAt(zhCN && zhCN.name, 6);
+  const zhHkHex = hexAt(zhHK && zhHK.name, 6);
+  const zhTwHex = hexAt(zhTW && zhTW.name, 6);
+
+  const nbspBroken = Boolean(
+    (zhCN && zhCN.name.charCodeAt(6) !== 0x00A0) ||
+    (zhHK && zhHK.name.charCodeAt(6) !== 0x00A0) ||
+    (zhTW && zhTW.name.charCodeAt(6) !== 0x0020)
+  );
+
+  // Layer 3: WebIDL prototype brand check & same-origin iframe parity
+  let webidlBrandOk = false;
+  let allVoiceInstances = vs.every(v => typeof SpeechSynthesisVoice !== 'undefined' && v instanceof SpeechSynthesisVoice);
+  try {
+    const desc = Object.getOwnPropertyDescriptor(SpeechSynthesisVoice.prototype, 'name');
+    if (desc && typeof desc.get === 'function') {
+      try { desc.get.call({}); webidlBrandOk = false; } catch (e) { webidlBrandOk = e instanceof TypeError; }
+    }
+  } catch (_) {}
+
+  let iframeTotal = -1;
+  let iframeGoogle = -1;
+  try {
+    const ifr = document.createElement('iframe');
+    ifr.style.display = 'none';
+    document.body.appendChild(ifr);
+    if (ifr.contentWindow && ifr.contentWindow.speechSynthesis) {
+      ifr.contentWindow.speechSynthesis.getVoices();
+      await new Promise(r => setTimeout(r, 700));
+      const ivs = Array.from(ifr.contentWindow.speechSynthesis.getVoices());
+      iframeTotal = ivs.length;
+      iframeGoogle = ivs.filter(v => !v.localService && /^Google[\s\u00a0]/i.test(v.name)).length;
+    }
+    ifr.remove();
+  } catch (_) {}
+
+  // Layer 4: OS / Engine URI provenance & Class-1 privacy detection
+  const uriCounts = { apple: 0, moz: 0, bare: 0, other: 0 };
+  for (const v of vs) {
+    if ((v.voiceURI || '').startsWith('com.apple.')) uriCounts.apple++;
+    else if ((v.voiceURI || '').startsWith('urn:moz-tts:')) uriCounts.moz++;
+    else if (v.voiceURI === v.name) uriCounts.bare++;
+    else uriCounts.other++;
+  }
+  const underscoreLocales = vs.filter(v => /_/.test(v.lang || '')).length;
+  const localUriSet = new Set(localVoices.map(v => v.voiceURI));
+  const duplicateLocalUriCount = localVoices.length - localUriSet.size;
+  const mismatchedLocalNameUri = localVoices.filter(v => v.voiceURI !== v.name && !v.voiceURI.startsWith('com.apple.') && !v.voiceURI.startsWith('urn:moz-tts:'));
+
+  const isWinUA = /Windows NT/i.test(ua);
+  const isMacUA = /Macintosh|Mac OS X/i.test(ua);
+  const hasMsLocal = localVoices.some(v => /^Microsoft (David|Zira|Mark|Hazel|George|Susan|Catherine|James)/i.test(v.name));
+  const hasAppleLocal = localVoices.some(v => /^com\.apple\./.test(v.voiceURI) || /^(Samantha|Karen|Daniel|Moira|Tessa|Tingting)$/.test(v.name));
+  const osMismatch = (isWinUA && hasAppleLocal && !hasMsLocal) || (isMacUA && hasMsLocal && !hasAppleLocal);
+
+  const braveFarblingDetected = duplicateLocalUriCount > 0 || mismatchedLocalNameUri.length > 0;
+  const privacyEmptyVoices = vs.length === 0 && /Firefox\//.test(ua);
+
+  const missingDesktopGoogleVoices = !isMobile && claimsGoogleChrome && !claimsBrave && !claimsEdge && googleVoices.length === 0;
+  const spoofedGoogleVoiceList = nbspBroken || (googleVoices.length > 0 && googleVoices.length !== 19) || (iframeGoogle >= 0 && iframeGoogle !== googleVoices.length) || !webidlBrandOk || !allVoiceInstances;
+
+  let verdict = 'CLEAN_NATIVE: Voice catalog is consistent with declared browser and platform.';
+  if (spoofedGoogleVoiceList) {
+    verdict = 'SPOOFED_GOOGLE_VOICES: Google remote voice metadata breaks upstream Chromium invariants (e.g., missing U+00A0 NBSP or cross-realm mismatch).';
+  } else if (osMismatch) {
+    verdict = 'OS_VOICE_MISMATCH: Declared OS contradicts exposed system SpeechSynthesis voices.';
+  } else if (missingDesktopGoogleVoices) {
+    verdict = 'CHROME_MISSING_GOOGLE_VOICES: Desktop browser claims "Google Chrome" but exposes 0 built-in Google remote voices (unbranded Chromium fork or Selenium/Playwright --disable-component-extensions-with-background-pages).';
+  } else if (braveFarblingDetected || privacyEmptyVoices) {
+    verdict = 'CLASS1_PRIVACY_BROWSER: Legitimate privacy-hardening signature observed (do not block as tampering).';
+  }
+
+  const report = {
+    verdict,
+    userAgent: ua,
+    brands,
+    isMobile,
+    hasSpeechSynthesis: hasSS,
+    snapAtZero,
+    vcWaves,
+    counts: {
+      total: vs.length,
+      local: localVoices.length,
+      remote: remoteVoices.length,
+      googleRemote: googleVoices.length,
+      iframeTotal,
+      iframeGoogle,
+    },
+    codePointCheck: {
+      zhCN: zhCN ? { lang: zhCN.lang, char6: zhCnHex, expected: 'U+00A0', match: zhCnHex === 'U+00A0' } : null,
+      zhHK: zhHK ? { lang: zhHK.lang, char6: zhHkHex, expected: 'U+00A0', match: zhHkHex === 'U+00A0' } : null,
+      zhTW: zhTW ? { lang: zhTW.lang, char6: zhTwHex, expected: 'U+0020', match: zhTwHex === 'U+0020' } : null,
+      nbspBroken,
+    },
+    webidl: { webidlBrandOk, allVoiceInstances },
+    provenance: {
+      uriCounts,
+      underscoreLocales,
+      osMismatch,
+      duplicateLocalUriCount,
+      mismatchedLocalNameUri: mismatchedLocalNameUri.map(v => ({ name: v.name, lang: v.lang, voiceURI: v.voiceURI })),
+      braveFarblingDetected,
+      privacyEmptyVoices,
+    },
+  };
+
+  const layerRows = [
+    [
+      '1. Desktop Chrome Brand vs. 19 Built-In Google Voices',
+      missingDesktopGoogleVoices ? 'hit' : (isMobile ? 'info' : 'clean'),
+      missingDesktopGoogleVoices ? 'MISSING (0/19)' : (isMobile ? 'MOBILE EXEMPT' : (googleVoices.length ? `${googleVoices.length} REMOTE` : 'N/A')),
+      `claimsChrome=${claimsGoogleChrome}, isMobile=${isMobile}, googleRemote=${googleVoices.length}, total=${vs.length}, waves=${vcWaves.length}`
+    ],
+    [
+      '2. Upstream Chromium NBSP Code-Point Fingerprint',
+      nbspBroken ? 'hit' : (googleVoices.length ? 'clean' : 'info'),
+      nbspBroken ? 'SPOOFED (U+0020)' : (googleVoices.length ? 'EXACT MATCH' : 'NO GOOGLE VOICES'),
+      `zh-CN=${zhCnHex} (exp U+00A0), zh-HK=${zhHkHex} (exp U+00A0), zh-TW=${zhTwHex} (exp U+0020)`
+    ],
+    [
+      '3. WebIDL Brand Check & Cross-Realm <iframe> Parity',
+      (!webidlBrandOk || !allVoiceInstances || (iframeGoogle >= 0 && iframeGoogle !== googleVoices.length)) ? 'hit' : 'clean',
+      (!webidlBrandOk || !allVoiceInstances || (iframeGoogle >= 0 && iframeGoogle !== googleVoices.length)) ? 'MISMATCH' : 'CONSISTENT',
+      `brandCheckTypeError=${webidlBrandOk}, allInstanceOf=${allVoiceInstances}, topGoogle=${googleVoices.length}, iframeGoogle=${iframeGoogle} (iframeTotal=${iframeTotal})`
+    ],
+    [
+      '4. OS / Engine URI Provenance & Class-1 Privacy Guard',
+      osMismatch ? 'hit' : ((braveFarblingDetected || privacyEmptyVoices) ? 'info' : 'clean'),
+      osMismatch ? 'OS MISMATCH' : (braveFarblingDetected ? 'BRAVE FARBLING' : (privacyEmptyVoices ? 'PRIVACY EMPTY' : 'CONSISTENT')),
+      `uris=${JSON.stringify(uriCounts)}, underscoreLangs=${underscoreLocales}, dupLocalURI=${duplicateLocalUriCount}`
+    ],
+  ];
+
+  document.getElementById('layersTbody').innerHTML = layerRows.map(([name, cls, badge, detail]) => `
+    <tr>
+      <td><strong>${esc(name)}</strong></td>
+      <td><span class="pill ${cls}">${esc(badge)}</span></td>
+      <td><code>${esc(detail)}</code></td>
+    </tr>
+  `).join('');
+
+  const cpRows = [
+    ['Google US English', enUS, 'U+0020'],
+    ['Google zh-CN (Mainland)', zhCN, 'U+00A0'],
+    ['Google zh-HK (Cantonese)', zhHK, 'U+00A0'],
+    ['Google zh-TW (Taiwan)', zhTW, 'U+0020'],
+  ];
+  document.getElementById('codepointTbody').innerHTML = cpRows.map(([label, v, exp]) => {
+    const ch = hexAt(v && v.name, 6);
+    const bad = v && ch !== exp;
+    return `<tr>
+      <td>${esc(label)}</td>
+      <td><code>${esc(v ? v.lang : 'missing')}</code></td>
+      <td><span class="pill ${!v ? 'info' : (bad ? 'hit' : 'clean')}">${esc(ch)}</span></td>
+      <td><code>${esc(v ? String(v.localService) : 'N/A')}</code></td>
+      <td><code>${esc(v ? String(v.voiceURI === v.name) : 'N/A')}</code></td>
+      <td><code>${esc(exp)}</code></td>
+    </tr>`;
+  }).join('');
+
+  document.getElementById('verdict').textContent = verdict;
+  document.getElementById('raw').textContent = JSON.stringify(report, null, 2);
+}
+
+function runSilentSpeakChallenge() {
+  const out = document.getElementById('speakOut');
+  if (!hasSS || typeof SpeechSynthesisUtterance === 'undefined') {
+    out.textContent = 'Web Speech API unavailable in this browser.';
+    return;
+  }
+  const vs = Array.from(window.speechSynthesis.getVoices());
+  const g = vs.find(v => v.name === 'Google US English' && !v.localService);
+  if (!g) {
+    out.textContent = JSON.stringify({ status: 'SKIPPED_NO_GOOGLE_US_ENGLISH', remoteCount: vs.filter(v => !v.localService).length }, null, 2);
+    return;
+  }
+  const events = [];
+  const t0 = performance.now();
+  const render = (status) => {
+    out.textContent = JSON.stringify({
+      status,
+      voice: g.name,
+      localService: g.localService,
+      speaking: window.speechSynthesis.speaking,
+      pending: window.speechSynthesis.pending,
+      events,
+    }, null, 2);
+  };
+  render('RUNNING');
+  try {
+    window.speechSynthesis.cancel();
+    const u = new SpeechSynthesisUtterance('a');
+    u.voice = g;
+    u.volume = 0;
+    u.rate = 2;
+    u.onstart = () => { events.push({ event: 'start', ms: Math.round(performance.now() - t0) }); render('STARTED'); };
+    u.onend = () => { events.push({ event: 'end', ms: Math.round(performance.now() - t0) }); render('PASS_SYNTHESIZED'); };
+    u.onerror = (e) => { events.push({ event: 'error', error: e.error, ms: Math.round(performance.now() - t0) }); render('ERROR_' + String(e.error || 'unknown').toUpperCase()); };
+    window.speechSynthesis.speak(u);
+    setTimeout(() => {
+      if (!events.some(e => e.event === 'end' || e.event === 'error')) {
+        events.push({ event: 'timeout_5s', ms: Math.round(performance.now() - t0) });
+        render('STALLED_OR_TIMEOUT');
+      }
+    }, 5000);
+  } catch (e) {
+    events.push({ event: 'throw', message: String(e) });
+    render('EXCEPTION');
+  }
+}
+
+document.getElementById('speakBtn').onclick = runSilentSpeakChallenge;
+document.getElementById('rescanBtn').onclick = runAudit;
+document.getElementById('copyBtn').onclick = () => navigator.clipboard && navigator.clipboard.writeText(document.getElementById('raw').textContent);
+
+runAudit();
+</script>
+</body>
+</html>
